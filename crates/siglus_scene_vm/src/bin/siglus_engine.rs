@@ -62,6 +62,9 @@ struct Args {
     /// The game's extracted root directory (contains g00/bg/etc).
     #[arg(long)]
     project_dir: Option<PathBuf>,
+    /// Optional game root directory or path to Scene.pck.
+    #[arg(value_name = "PATH")]
+    project_path: Option<PathBuf>,
     #[cfg(any(feature="nfs",feature="smb"))]
     #[arg(long)]
     user_root:Option<PathBuf>,
@@ -1835,9 +1838,41 @@ impl App {
         result
     }
 
+    fn normalize_project_path(path: &Path) -> PathBuf {
+        if path.is_dir() {
+            return path.to_path_buf();
+        }
+        let is_scene_pck = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("Scene.pck"));
+        if is_scene_pck || path.is_file() {
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                return parent.to_path_buf();
+            }
+            return PathBuf::from(".");
+        }
+        path.to_path_buf()
+    }
+
     fn resolve_project_dir(args: &Args) -> Option<PathBuf> {
         args.project_dir
             .clone()
+            .or_else(|| {
+                args.project_path
+                    .as_deref()
+                    .map(Self::normalize_project_path)
+            })
+            .or_else(|| {
+                let cwd = std::env::current_dir().ok()?;
+                let has_scene = cwd.join("Scene.pck").is_file()
+                    || cwd.join("Data").join("Scene.pck").is_file();
+                let has_gameexe = cwd.join("Gameexe.dat").is_file()
+                    || cwd.join("Gameexe.ini").is_file();
+                (has_scene || has_gameexe).then_some(cwd)
+            })
             .or_else(|| siglus_scene_vm::app_path::resolve_app_base_path().ok())
     }
 
@@ -4810,6 +4845,11 @@ fn main() -> Result<()> {
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("error"))
         .try_init();
     let mut args = Args::parse();
+    if args.project_dir.is_none()
+        && let Some(path) = args.project_path.take()
+    {
+        args.project_dir = Some(App::normalize_project_path(&path));
+    }
     #[cfg(any(feature="nfs",feature="smb"))]
     let _network_mount = if let Some(url)=args.project_dir.as_ref().map(|p|p.to_string_lossy().into_owned()).filter(|s|s.contains("://")) {
         let user=args.user_root.as_deref().context("network games require --user-root")?;
